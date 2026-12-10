@@ -1,5 +1,6 @@
 import { Bot, Context, InputFile } from "grammy";
 import type { ImageStudio } from "../agent/images.ts";
+import type { Photo } from "../links/photos.ts";
 import type { PollDesk } from "../agent/polls.ts";
 import type { ActionDesk } from "../agent/actions.ts";
 import type { OpsClient } from "../ops.ts";
@@ -1063,19 +1064,27 @@ export function createBot({
     });
   }
 
-  async function postImages(chatId: number, created: Buffer[], replyTo: number | undefined, threadId: number | undefined): Promise<number[]> {
+  async function postImages(chatId: number, created: Buffer[], replyTo: number | undefined, threadId: number | undefined, caption?: string): Promise<number[]> {
     if (created.length === 0) return [];
     const other = {
       ...(replyTo ? { reply_parameters: { message_id: replyTo, allow_sending_without_reply: true } } : {}),
       ...(threadId ? { message_thread_id: threadId } : {}),
     };
-    if (created.length === 1) return [(await bot.api.sendPhoto(chatId, new InputFile(created[0]!, "image.jpg"), other)).message_id];
+    const text = caption ? { caption, parse_mode: "HTML" as const } : {};
+    if (created.length === 1) return [(await bot.api.sendPhoto(chatId, new InputFile(created[0]!, "image.jpg"), { ...other, ...text })).message_id];
     const sent = await bot.api.sendMediaGroup(
       chatId,
-      created.map((image, i) => ({ type: "photo" as const, media: new InputFile(image, `image${i + 1}.jpg`) })),
+      // Telegram shows the first picture's caption under the whole album.
+      created.map((image, i) => ({ type: "photo" as const, media: new InputFile(image, `image${i + 1}.jpg`), ...(i === 0 ? text : {}) })),
       other,
     );
     return sent.map((message) => message.message_id);
+  }
+
+  /** Photos found on the web, with a link to where each came from. */
+  async function postPhotos(chatId: number, photos: readonly Photo[], replyTo: number | undefined, threadId: number | undefined): Promise<void> {
+    const sources = photos.map((photo) => `<a href="${escapeHtml(photo.source)}">${escapeHtml(new URL(photo.source).hostname.replace(/^www\./, ""))}</a>`);
+    await postImages(chatId, photos.map((photo) => photo.data), replyTo, threadId, `📷 ${sources.join(" · ")}`);
   }
 
   bot.command("remind", (ctx) => {
@@ -2129,6 +2138,9 @@ export function createBot({
         await ctx.reply(`⚠️ Couldn't post the image: ${errorMessage(error)}`).catch(() => undefined);
       });
       if (created.length) usage.record(chatId, who(ctx), "image", created.length);
+      await postPhotos(ctx.chat!.id, imageTurn?.found ?? [], target.replyTo, target.threadId).catch(async (error) => {
+        await ctx.reply(`⚠️ Couldn't post the photos: ${errorMessage(error)}`).catch(() => undefined);
+      });
       const made = codeTurn && code ? code.end(codeTurn) : [];
       const charts = made.filter((file) => /\.(png|jpe?g|webp)$/i.test(file.name));
       await postImages(chatId, charts.map((file) => file.data), target.replyTo, target.threadId).catch(async (error) => {

@@ -95,7 +95,7 @@ export class ChatSessions {
   readonly #onSearch = new Map<string, (name: string | undefined, textBefore: number) => void>();
   /** The running turn of each chat, told that the raw stream is still alive. */
   readonly #onStream = new Map<string, () => void>();
-  /** Chats whose next request must call create_image or no_picture. */
+  /** Chats whose next request must call one of PICTURE_TOOLS. */
   readonly #mustDraw = new Set<string>();
   readonly #stallMs: number;
   readonly #queues = new Map<string, Promise<unknown>>();
@@ -637,27 +637,30 @@ export function cleanHistory(messages: readonly AgentMessage[]): AgentMessage[] 
 }
 
 
+/** What a reply to a request for a picture must call (see mustDraw). */
+const PICTURE_TOOLS = new Set(["create_image", "find_photos", "no_picture"]);
+
 /** The way out when a picture call is required (see mustDraw). */
 const noPictureTool: AgentTool = {
   name: "no_picture",
   label: "No picture",
-  description: "Use instead of create_image when no picture should be made: a photo of a real person was asked for, or nobody asked for a picture. Your text answer follows.",
+  description: "Use when no picture should be posted: nobody asked for one, or only a photo of a private person, or of a real person while find_photos isn't available, would do. Your text answer follows.",
   parameters: Type.Object({}),
   execute: async () => ({
-    content: [{ type: "text", text: "No picture will be posted. Now answer in text: for a real person's photo, say you can't post it and give a search link; otherwise just answer the message, without mentioning this." }],
+    content: [{ type: "text", text: "No picture will be posted. Now answer in text: if a person's photo was asked for, say you can't post it; otherwise just answer the message, without mentioning this." }],
     details: undefined,
   }),
 };
 
 /**
  * Asked for a picture, Grok often writes "来了。" instead of calling create_image (3 real calls in 8 tries,
- * Dec 2026), and no better when told so. Required to call one of these two, it did 8 times in 8.
+ * Dec 2026), and no better when told so. Required to call one of PICTURE_TOOLS, it did 8 times in 8.
  * Responses API only (Grok, ChatGPT).
  */
 export function mustDraw(payload: unknown): unknown {
   const body = payload as { input?: unknown; tools?: { name?: string }[] };
   if (!body?.input || !body.tools) return payload;
-  return { ...body, tools: body.tools.filter((tool) => tool.name === "create_image" || tool.name === "no_picture"), tool_choice: "required" };
+  return { ...body, tools: body.tools.filter((tool) => PICTURE_TOOLS.has(tool.name ?? "")), tool_choice: "required" };
 }
 
 /** Any search or read during a reply; facts stated without one came from the model's memory. */
@@ -735,7 +738,7 @@ const DENIES = /不|沒|没|無法|无法|未|別|别|can'?t|cannot|won'?t|didn'
 /** The first action a reply claims to have done although its tool didn't run (one sentence at a time, denials skipped). */
 export function falseClaim(text: string, toolsUsed: ReadonlySet<string>, asked = ""): { action: string; note?: string } | undefined {
   // Charts come from run_code, and a file can be what was asked for.
-  if (!["create_image", "run_code", "send_file"].some((tool) => toolsUsed.has(tool)) && skippedPicture(text, asked)) {
+  if (!["create_image", "find_photos", "run_code", "send_file"].some((tool) => toolsUsed.has(tool)) && skippedPicture(text, asked)) {
     return { action: "image" };
   }
   // Split after the punctuation, so a question keeps its "？" and isn't taken for a claim.
@@ -743,6 +746,7 @@ export function falseClaim(text: string, toolsUsed: ReadonlySet<string>, asked =
   const question = (s: string) => /[?？]$|(吗|嗎|呢|么|麼)[。.]?$/.test(s);
   for (const claim of CLAIMS) {
     if (claim.tool && toolsUsed.has(claim.tool)) continue;
+    if (claim.action === "image" && toolsUsed.has("find_photos")) continue;
     // A refusal ("这里发不出文件") is wrong exactly when it denies: those skip the denial filter.
     if (sentences.some((s) => claim.says(s) && (claim.refusal || !DENIES.test(s)) && !question(s))) return { action: claim.action, note: claim.note };
   }
@@ -771,6 +775,7 @@ const PICTURE = "([图圖](?![书書表里裡中上])片?|照片|相片|写真|�
 const WANTS_PICTURE = new RegExp(
   [
     `(来|來|发|發|传|傳|给|給|想要|我要|想看|贴|貼|画|畫|整|搞|弄|做|生成|换|換|再)(?!的)[^。！？!?\\n这這那]{0,10}${PICTURE}`,
+    "(来|來|发|發|再|多)[^。！？!?\\n]{0,3}(几|幾|两|兩|一|[1-9])(张|張)(?![票纸紙桌床卡])",
     `(画|畫)(一|个|個|只|隻|张|張|幅|下)`,
     `${PICTURE}(呢|在哪)`,
     "\\b(send|show|give|draw|make|generate|create|want|need)\\b[^.!?\\n]{0,25}\\b(picture|photo|image|pic|wallpaper|drawing)\\b",

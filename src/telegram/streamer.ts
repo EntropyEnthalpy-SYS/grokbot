@@ -264,6 +264,7 @@ export function activityLine(tool: string): string {
   if (tool === "read_group_chat") return "💬 Reading the chat…";
   if (tool === "watch_video") return "🎬 Watching the video…";
   if (tool === "create_image") return "🎨 Drawing…";
+  if (tool === "find_photos") return "🖼 Finding photos…";
   if (tool === "create_poll") return "📊 Making the poll…";
   if (tool === "remember") return "📝 Noting it down…";
   return "⚙️ Working on it…";

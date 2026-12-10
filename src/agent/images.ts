@@ -1,11 +1,14 @@
 import { Type, type ImageContent } from "@earendil-works/pi-ai";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { Photo, PhotoSearch } from "../links/photos.ts";
 import { RateLimiter } from "../telegram/rateLimit.ts";
 
 /** Images a member may create per day (the owner is not limited). */
 export const IMAGES_PER_USER_PER_DAY = 10;
 /** Images one answer may create. */
 const IMAGES_PER_TURN = 4;
+/** Web photos one answer may post. */
+const PHOTOS_PER_TURN = 4;
 export const ASPECT_RATIOS = ["1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3"] as const;
 
 export type CreateImage = (options: { prompt: string; sources?: ImageContent[]; aspectRatio?: string; signal?: AbortSignal }) => Promise<Buffer>;
@@ -17,6 +20,8 @@ export interface ImageTurn {
   readonly unlimited: boolean;
   readonly attached: readonly ImageContent[];
   readonly created: Buffer[];
+  /** Real photos found on the web, posted with links to where they came from. */
+  readonly found: Photo[];
 }
 
 const ImageParams = Type.Object({
@@ -28,6 +33,11 @@ const ImageParams = Type.Object({
     }),
   ),
   aspect_ratio: Type.Optional(Type.String({ description: `One of ${ASPECT_RATIOS.join(", ")}. Omit for square (or, when editing, the source's shape).` })),
+});
+
+const PhotoParams = Type.Object({
+  query: Type.String({ description: "What the photos should show, as an image search query: the full name plus what it is (鞠婧祎 写真, Eiffel Tower at night). Use the language that finds the best pictures." }),
+  count: Type.Optional(Type.Integer({ description: `How many photos, 1 to ${PHOTOS_PER_TURN} (default 3)` })),
 });
 
 type ImageToolResult = Awaited<ReturnType<AgentTool<typeof ImageParams, undefined>["execute"]>>;
@@ -64,7 +74,7 @@ export class ImageStudio {
 
   /** Call when an answer starts (inside the chat's turn queue, so turns of one chat never overlap). */
   begin(key: string, who: { userId?: number; unlimited: boolean; attached?: readonly ImageContent[] }): ImageTurn {
-    const turn: ImageTurn = { key, userId: who.userId, unlimited: who.unlimited, attached: who.attached ?? [], created: [] };
+    const turn: ImageTurn = { key, userId: who.userId, unlimited: who.unlimited, attached: who.attached ?? [], created: [], found: [] };
     this.#turns.set(key, turn);
     return turn;
   }
@@ -105,7 +115,7 @@ export class ImageStudio {
       label: "Creating image",
       description:
         "Create an image with Grok Imagine, or edit one (edit: true) such as the photo the user sent or replied to. " +
-        "Use it only when someone asks you to draw, generate, design, or change a picture, or asks for a picture of something. The image is posted to the chat after your reply.",
+        "Use it only when someone asks you to draw, generate, design, or change a picture. The image is posted to the chat after your reply.",
       parameters: ImageParams,
       execute: async (_id, { prompt, edit, aspect_ratio }, signal) => {
         const turn = this.#turns.get(key);
@@ -121,6 +131,36 @@ export class ImageStudio {
           return text("Done. The image will be posted right after your reply. Reply with at most one short sentence; don't describe the image.");
         } catch (error) {
           return text(`Image creation failed: ${(error as Error).message}`, true);
+        }
+      },
+    };
+  }
+
+  /** Real photos from the web. One request counts as one image of the member's day. */
+  photoTool(key: string, search: PhotoSearch): AgentTool<typeof PhotoParams, undefined> {
+    return {
+      name: "find_photos",
+      label: "Finding photos",
+      description:
+        "Find real pictures on the web and post them in the chat: famous people, characters, places, animals, products, artworks. " +
+        "Use it when someone asks for a picture or photo of something that exists. People: only public figures, never private persons. The photos are posted after your reply with links to their sources.",
+      parameters: PhotoParams,
+      execute: async (_id, { query, count }, signal) => {
+        const turn = this.#turns.get(key);
+        if (!turn) return text("Photos can't be posted here.", true);
+        const room = PHOTOS_PER_TURN - turn.found.length;
+        if (room <= 0) return text(`At most ${PHOTOS_PER_TURN} photos per answer.`, true);
+        if (!this.allow(turn.userId, turn.unlimited)) {
+          return text(`This person reached today's limit of ${this.perUserPerDay} images. Tell them to try again tomorrow.`, true);
+        }
+        const none = "No photo will be posted: say so and give an image search link. Don't draw a real person instead.";
+        try {
+          const photos = await search.find(query, Math.min(room, Math.max(1, count ?? 3)), signal);
+          if (photos.length === 0) return text(`Nothing usable was found. ${none}`, true);
+          turn.found.push(...photos);
+          return text(`Done. ${photos.length} photo(s) will be posted with their sources right after your reply. Reply with at most one short sentence; don't describe them or add links.`);
+        } catch (error) {
+          return text(`The photo search failed: ${(error as Error).message}. ${none}`, true);
         }
       },
     };

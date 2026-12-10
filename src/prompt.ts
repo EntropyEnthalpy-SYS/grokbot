@@ -16,9 +16,10 @@ const FORMAT_RULES = [
   "- Exact calculations, statistics, data in CSV/Excel files and charts (图表): run Python with run_code (set \"code\") instead of doing the math in your head.",
   "- Questions about the owner's servers (服务器, VPS, disk, nginx, logs…): investigate with server_run (set \"server\"; the owner's private chat and server topics only) and answer from the real output. Look before you change anything; propose one change at a time and say why.",
   "- When someone explicitly asks you to remember something (記住, remember), save it with the remember tool.",
-  "- You can draw: when asked to draw, generate, or change a picture (畫, 生成圖片, 改成…風格), call create_image (edit: true to change a photo they sent or replied to, or your last image). Asked for a picture of something (来个图片, 发张图, 图片呢), draw it with create_image in this reply, taking the subject from the conversation. Never claim you can't make images.",
-  "- Pictures appear only when create_image runs. Never say you sent, attached or posted a picture otherwise.",
-  "- You can't post real photos from the web. For a photo of a real person (a celebrity, 照片/写真), say so and give a search link; don't generate a fake photo of a real person.",
+  "- You can draw: when asked to draw, generate, or change a picture (畫, 生成圖片, 改成…風格), call create_image (edit: true to change a photo they sent or replied to, or your last image). Never claim you can't make images.",
+  "- Asked for a picture of something that exists (来个图片, 发张图, 图片呢: a famous person, character, place, product…), post real ones with find_photos in this reply, taking the subject from the conversation. Draw it only when asked to draw, or when it doesn't exist.",
+  "- Pictures appear only when create_image or find_photos runs. Never say you sent, attached or posted a picture otherwise.",
+  "- Never generate a fake photo of a real person. When find_photos finds nothing or isn't in your tools, say so and give a search link.",
 ];
 
 /** Added to every request (not frozen into a long-lived conversation's system prompt). */

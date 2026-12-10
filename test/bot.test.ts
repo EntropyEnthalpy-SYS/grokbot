@@ -507,6 +507,23 @@ test("an image Grok creates while answering is posted after the text reply", asy
   assert.deepEqual(methods, ["sendMessage", "sendPhoto"]);
 });
 
+test("photos found on the web are posted as an album with links to their pages", async () => {
+  const photo = (source: string) => ({ data: Buffer.from("jpeg"), source });
+  const h = harness({
+    loggedIn: true,
+    agent: async (images, key) => {
+      await images.photoTool(key, { find: async () => [photo("https://www.page.example/a?x=1&y=2"), photo("https://b.example/")] } as never).execute("call1", { query: "鞠婧祎" });
+      return "来了～";
+    },
+  });
+  h.groups.enable(GROUP, "Grok bot test");
+  await h.bot.handleUpdate(h.groupText(5, "grok, 来个鞠婧祎图片"));
+  await h.settle();
+  const album = h.calls.find((c) => c.method === "sendMediaGroup")!.payload.media as { caption?: string; parse_mode?: string }[];
+  assert.deepEqual(album.map((m) => m.caption), ['📷 <a href="https://www.page.example/a?x=1&amp;y=2">page.example</a> · <a href="https://b.example/">b.example</a>', undefined]);
+  assert.equal(album[0]!.parse_mode, "HTML");
+});
+
 test("/lm add, list and delete: anyone adds, only the author or the owner deletes", async () => {
   const h = harness();
   h.groups.enable(GROUP, "Grok bot test");

@@ -366,7 +366,7 @@ test("“再发一张。” without a picture is corrected once; with create_ima
     model: () => model,
     streamFn: (_model: unknown, context: { messages: { role: string; content: unknown }[] }, options?: { onPayload?: (payload: unknown) => unknown }) => {
       requests.push(JSON.stringify(context.messages.findLast((m) => m.role !== "system")!.content));
-      payloads.push(options?.onPayload?.({ input: [], tools: [{ type: "function", name: "create_image" }, { type: "function", name: "no_picture" }, { type: "function", name: "read_link" }] }));
+      payloads.push(options?.onPayload?.({ input: [], tools: [{ type: "function", name: "create_image" }, { type: "function", name: "find_photos" }, { type: "function", name: "no_picture" }, { type: "function", name: "read_link" }] }));
       const step = script[requests.length - 1] ?? { text: "unexpected extra request" };
       const stream = createAssistantMessageEventStream();
       const content = step.tool ? [{ type: "toolCall", id: "fc_1", name: "create_image", arguments: {} }] : [{ type: "text", text: step.text }];
@@ -389,12 +389,12 @@ test("“再发一张。” without a picture is corrected once; with create_ima
   assert.doesNotMatch(stored, /再发一张|automatic note/, "the false claim and the note are not kept");
 
   // "来了。" names no picture, but a picture was asked for and none was made: the second try makes it.
-  // That try must call create_image or no_picture (asked in words only, Grok says "来了。" again); the wrap-up is free.
+  // That try must call create_image, find_photos or no_picture (asked in words only, Grok says "来了。" again); the wrap-up is free.
   script = [{ text: "来了。" }, { text: "", tool: true }, { text: "史努比来了。" }];
   requests.length = payloads.length = 0;
   await sessions.run("tg:-4", { text: "(group chat)\nAmy: 来个图片" }, {}, { question: "来个图片" });
   assert.equal(requests.length, 3);
-  assert.deepEqual(payloads, [undefined, { input: [], tools: [{ type: "function", name: "create_image" }, { type: "function", name: "no_picture" }], tool_choice: "required" }, undefined]);
+  assert.deepEqual(payloads, [undefined, { input: [], tools: [{ type: "function", name: "create_image" }, { type: "function", name: "find_photos" }, { type: "function", name: "no_picture" }], tool_choice: "required" }, undefined]);
 
   // The same for a note that was never saved.
   script = [{ text: "好的，记住了。" }, { text: "还没保存，用 /lm add 小明吃素 就能存。" }];
@@ -443,16 +443,17 @@ test("asked for a picture, a reply without one is sent back unless it refuses, a
   // Real replies from Grok that came with no picture.
   const caught: [string, string][] = [
     ["来个图片", "来了。"], ["图片呢", "再发一次。"], ["图片呢", "圖在這。"], ["图片呢", "這次真的出圖了。"], ["来个图片", "史努比，白毛黑耳、紅項圈，躺在狗屋上。"],
-    ["发张史努比的照片", "沒問題，給你～"], ["画只猫", "好了！"], ["send me a picture of Snoopy", "Here you go!"],
+    ["发张史努比的照片", "沒問題，給你～"], ["画只猫", "好了！"], ["再来几张", "来了。"], ["send me a picture of Snoopy", "Here you go!"],
     ["史努比", '<grok type="create_image" prompt="Snoopy the Peanuts beagle">'],
   ];
   assert.deepEqual(caught.filter(([asked, reply]) => falseClaim(reply, none, asked)?.action !== "image"), [], "missed");
   const fine: [string, string][] = [
     ["你在吗", "来了。"], ["图书馆几点开门", "早上九点。"], ["来个图片", "真人照片我发不了。"], ["来个图片", "要我画一张吗？"], ["来个图片", "在这里找：https://www.google.com/search?q=snoopy"],
-    ["看看这张图是什么", "这是一只白色小猎犬。"], ["你发的那张图是谁", "是史努比。"], ["你发的图挺好笑", "哈哈。"], ["微信怎么发图片", "点加号，选相册。"], ["办签证要照片吗", "要两张。"], ["给我讲讲这个图片", "一只小狗躺在屋顶上。"], ["what's in this picture", "A beagle."], ["计划怎么做", "先列清单。"],
+    ["看看这张图是什么", "这是一只白色小猎犬。"], ["你发的那张图是谁", "是史努比。"], ["你发的图挺好笑", "哈哈。"], ["微信怎么发图片", "点加号，选相册。"], ["办签证要照片吗", "要两张。"], ["来两张票", "没票了。"], ["给我讲讲这个图片", "一只小狗躺在屋顶上。"], ["what's in this picture", "A beagle."], ["计划怎么做", "先列清单。"],
   ];
   assert.deepEqual(fine.filter(([asked, reply]) => falseClaim(reply, none, asked)), [], "not claims");
-  for (const tool of ["create_image", "run_code"]) assert.equal(falseClaim("来了。", new Set([tool]), "来个图片"), undefined, tool);
+  assert.equal(falseClaim("照片来了～", new Set(["find_photos"])), undefined, "real photos were posted");
+  for (const tool of ["create_image", "find_photos", "run_code"]) assert.equal(falseClaim("来了。", new Set([tool]), "来个图片"), undefined, tool);
 });
 
 test("tool steps are reported as they start, including searches Grok runs on its own servers", { timeout: 5000 }, async () => {

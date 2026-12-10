@@ -19,6 +19,7 @@ import { downloadBilibili } from "./media/bilibili.ts";
 import { LinkReader } from "./links/reader.ts";
 import { browserRenderer } from "./links/browser.ts";
 import { CURRENT_WORDS, formatSearchResults, searchQuery, searchWebTool, WebSearch } from "./links/search.ts";
+import { PhotoSearch } from "./links/photos.ts";
 import { VideoReader } from "./media/video.ts";
 import { installAuthRetry } from "./net/authRetry.ts";
 import { systemPromptFor, today } from "./prompt.ts";
@@ -91,6 +92,7 @@ export function createApp(options: {
   // ChatGPT and Claude have no built-in web search: they search with Tavily (Grok uses xAI's own).
   const search = new WebSearch({ tavilyKey: options.tavilyKey });
   if (search.available) grok.webSearch = async (query, signal) => formatSearchResults(query, await search.search(query, { signal }));
+  const photos = new PhotoSearch({ tavilyKey: options.tavilyKey, look: (system, prompt, images, signal) => grok.ask(system, prompt, { images, signal }) });
   const video = new VideoReader({
     db,
     transcribe: (audio, name, opts) => grok.transcribe(audio, name, opts),
@@ -123,6 +125,7 @@ export function createApp(options: {
       readLinkTool(reader, parsehub),
       watchVideoTool(video, () => preferredLanguage(groups, key), parsehub),
       images.tool(key),
+      ...(photos.available ? [images.photoTool(key, photos)] : []),
       memory.tool(chatIdOf(key), () => speakers.get(key), confirmFor(key)),
       ...(search.available ? [searchWebTool(search)] : []),
       // Focused groups: the chat only when Grok decides a question needs it.

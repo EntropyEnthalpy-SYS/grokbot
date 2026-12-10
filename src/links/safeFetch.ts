@@ -77,6 +77,12 @@ const USER_AGENT =
   "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 grokbot";
 
 export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}): Promise<FetchedPage> {
+  const { data, ...page } = await safeFetchBytes(rawUrl, options);
+  return { ...page, body: data.toString("utf8") };
+}
+
+/** The same for files (photos): the raw bytes. */
+export async function safeFetchBytes(rawUrl: string, options: SafeFetchOptions = {}): Promise<Omit<FetchedPage, "body"> & { data: Buffer }> {
   const isBlocked = options.isBlocked ?? isBlockedAddress;
   const maxRedirects = options.maxRedirects ?? 5;
   const deadline = AbortSignal.timeout(options.timeoutMs ?? 10_000);
@@ -92,12 +98,12 @@ export async function safeFetch(rawUrl: string, options: SafeFetchOptions = {}):
       url = new URL(location, url);
       continue;
     }
-    const { body, truncated } = await readBody(response, options.maxBytes ?? 2 * 1024 * 1024, signal);
+    const { data, truncated } = await readBody(response, options.maxBytes ?? 2 * 1024 * 1024, signal);
     return {
       url: url.href,
       status: response.statusCode ?? 0,
       contentType: String(response.headers["content-type"] ?? ""),
-      body,
+      data,
       truncated,
     };
   }
@@ -153,7 +159,7 @@ async function readBody(
   response: http.IncomingMessage,
   maxBytes: number,
   signal: AbortSignal,
-): Promise<{ body: string; truncated: boolean }> {
+): Promise<{ data: Buffer; truncated: boolean }> {
   const encoding = String(response.headers["content-encoding"] ?? "").toLowerCase();
   const decoder = encoding === "gzip" ? createGunzip() : encoding === "deflate" ? createInflate() : encoding === "br" ? createBrotliDecompress() : undefined;
   // pipeline() destroys the decoder when the response fails or is aborted (pipe() would leave it
@@ -178,5 +184,5 @@ async function readBody(
     decoder?.destroy();
     response.destroy();
   }
-  return { body: Buffer.concat(chunks).toString("utf8"), truncated };
+  return { data: Buffer.concat(chunks), truncated };
 }
