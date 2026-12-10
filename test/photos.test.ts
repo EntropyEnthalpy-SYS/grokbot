@@ -31,8 +31,9 @@ function photoSearch(files: Record<string, { data: Buffer; status?: number }>, b
   return { search, looked, downloaded };
 }
 
-test("photos: only real, distinct picture files reach the model; its picks come back in its order with their pages", async () => {
+test("photos: only real, distinct picture files reach the model, 1080p ones first; its picks come back in its order, up to 2560 px", async () => {
   const a = picture("a.jpg");
+  const hd = picture("hd.jpg", "3000x1500");
   const b = picture("b.png", "300x400");
   const { search, looked, downloaded } = photoSearch(
     {
@@ -43,23 +44,26 @@ test("photos: only real, distinct picture files reach the model; its picks come 
       "https://cdn/playlist.jpg": { data: Buffer.from("#EXTM3U\nfile:///etc/passwd\n" + "#".repeat(20_000)) },
       "https://cdn/403.jpg": { data: a, status: 403 },
       "https://cdn/b.png": { data: b },
+      "https://cdn/thumb.jpg": { data: picture("thumb.jpg", "280x280") },
+      "https://cdn/hd.jpg": { data: hd },
     },
     {
       images: [
         { url: "https://cdn/a.jpg", title: "Ju Jingyi at an event" }, { url: "https://cdn/same.jpg" }, { url: "https://cdn/login.jpg" }, { url: "https://cdn/playlist.jpg" },
         { url: "https://cdn/403.jpg" }, { url: "https://cdn/gone.jpg" }, { url: "https://lookaside.instagram.com/x.jpg" }, { url: "https://cdn/site-logo.png" },
+        { url: "https://cdn/thumb.jpg" }, { url: "https://cdn/hd.jpg", title: "Ju Jingyi HD" },
       ],
       results: [{ url: "https://page.example/star", title: "Star page", images: [{ url: "https://cdn/b.png" }, { url: "https://cdn/a.jpg" }] }],
     },
     "2, 1, 9",
   );
   const photos = await search.find("鞠婧祎 写真", 3);
-  assert.equal(looked[0]!.images, 2);
-  assert.match(looked[0]!.prompt, /1\. Ju Jingyi at an event[\s\S]*2\. Star page/);
+  assert.equal(looked[0]!.images, 3);
+  assert.match(looked[0]!.prompt, /1\. Ju Jingyi HD \(cdn, 3000×1500\)\n2\. Ju Jingyi at an event \(page\.example, 1600×800\)\n3\. Star page \(page\.example, 300×400\)/);
   assert.ok(!downloaded.some((url) => /instagram|logo/.test(url)));
-  assert.deepEqual(photos.map((p) => p.source), ["https://page.example/star", "https://page.example/star"]);
+  assert.deepEqual(photos.map((p) => p.source), ["https://page.example/star", "https://cdn/hd.jpg"]);
   const size = (data: Buffer) => execFileSync("ffprobe", ["-v", "error", "-show_entries", "stream=codec_name,width,height", "-of", "csv=p=0", "-"], { input: data, encoding: "utf8" }).trim();
-  assert.deepEqual(photos.map((p) => size(p.data)), ["mjpeg,300,400", "mjpeg,1280,640"], "JPEG for Telegram: shrunk, never enlarged");
+  assert.deepEqual(photos.map((p) => size(p.data)), ["mjpeg,1600,800", "mjpeg,2560,1280"], "JPEG for Telegram: shrunk to 2560, never enlarged");
 });
 
 test("photos: nothing is posted when the model rejects all, and nothing is shown to it when no file could be used", async () => {
