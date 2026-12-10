@@ -105,7 +105,7 @@ export class ImageStudio {
       label: "Creating image",
       description:
         "Create an image with Grok Imagine, or edit one (edit: true) such as the photo the user sent or replied to. " +
-        "Use it only when someone asks you to draw, generate, design, or change a picture. The image is posted to the chat after your reply.",
+        "Use it only when someone asks you to draw, generate, design, or change a picture, or asks for a picture of something. The image is posted to the chat after your reply.",
       parameters: ImageParams,
       execute: async (_id, { prompt, edit, aspect_ratio }, signal) => {
         const turn = this.#turns.get(key);

@@ -14,6 +14,8 @@ test("adds web_search and x_search once, keeping existing tools and fields", () 
     model: "grok-4.7",
     tools: [{ type: "function", name: "read_link" }, { type: "x_search" }, { type: "web_search" }],
   });
+  const required = { tools: [{ type: "function", name: "create_image" }], tool_choice: "required" };
+  assert.deepEqual(withHostedSearch(required), required, "a required call to our tool can't become a search");
   assert.deepEqual(withHostedSearch({ model: "m" }), { model: "m", tools: [{ type: "web_search" }, { type: "x_search" }] });
 });
 

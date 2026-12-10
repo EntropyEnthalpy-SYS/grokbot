@@ -598,10 +598,11 @@ export function proxyHeaders(modelId: string): Record<string, string> {
   };
 }
 
-/** Add xAI's server-side web_search and x_search tools to a Responses API payload. */
+/** Add xAI's server-side web_search and x_search tools to a Responses API payload (not when a call to one of ours is required). */
 export function withHostedSearch(payload: unknown): unknown {
   if (!payload || typeof payload !== "object" || Array.isArray(payload)) return payload;
-  const body = payload as { tools?: unknown };
+  const body = payload as { tools?: unknown; tool_choice?: unknown };
+  if (body.tool_choice === "required") return payload;
   const tools = Array.isArray(body.tools) ? body.tools : [];
   const present = new Set(tools.map((tool) => (tool as { type?: unknown }).type));
   const added = ["web_search", "x_search"].filter((type) => !present.has(type)).map((type) => ({ type }));

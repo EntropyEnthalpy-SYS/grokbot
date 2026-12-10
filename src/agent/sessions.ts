@@ -95,6 +95,8 @@ export class ChatSessions {
   readonly #onSearch = new Map<string, (name: string | undefined, textBefore: number) => void>();
   /** The running turn of each chat, told that the raw stream is still alive. */
   readonly #onStream = new Map<string, () => void>();
+  /** Chats whose next request must call create_image or no_picture. */
+  readonly #mustDraw = new Set<string>();
   readonly #stallMs: number;
   readonly #queues = new Map<string, Promise<unknown>>();
   /** How much of each conversation the current turn sends (TurnOptions.history). */
@@ -322,17 +324,27 @@ export class ChatSessions {
       const first = lastAssistant(agent.state.messages);
       const firstText = first ? assistantText(first).trim() : "";
       const unfinished = (!firstText && toolsUsed.size === 0) || isBarePromise(firstText);
-      const claim = unfinished ? undefined : falseClaim(firstText, toolsUsed);
+      const claim = unfinished ? undefined : falseClaim(firstText, toolsUsed, options.question);
       if (first?.stopReason === "stop" && (unfinished || claim)) {
         // "文件在上面" with send_file not loaded: every tool is there for the second try.
         for (const set of sets) loaded.add(set.name);
         agent.state.tools = turnTools();
-        await agent.prompt(claim ? claim.note : FINISH_NOW);
+        if (claim?.action === "image") {
+          // Asked again without the false reply in view (Grok copies it), and it must call a tool this time.
+          agent.state.tools = [...agent.state.tools, noPictureTool];
+          agent.state.messages = agent.state.messages.filter((m) => m !== first);
+          this.#mustDraw.add(chatKey);
+          await agent.continue();
+        } else {
+          await agent.prompt(claim?.note ?? FINISH_NOW);
+        }
         afterLastSearch();
         // Keep the conversation as question → answer: the promise and the note go, the question's photos stay the latest.
         const promiseAt = agent.state.messages.indexOf(first);
-        if (lastAssistant(agent.state.messages)?.stopReason === "stop" && agent.state.messages[promiseAt + 1]?.role === "user") {
-          agent.state.messages = agent.state.messages.filter((_, i) => i !== promiseAt && i !== promiseAt + 1);
+        // Not always the next message: loading tools puts a system message between them.
+        const noteAt = agent.state.messages.findIndex((m, i) => i > promiseAt && m.role === "user");
+        if (promiseAt >= 0 && noteAt > 0 && lastAssistant(agent.state.messages)?.stopReason === "stop") {
+          agent.state.messages = agent.state.messages.filter((_, i) => i !== promiseAt && i !== noteAt);
         }
       }
     } finally {
@@ -342,6 +354,7 @@ export class ChatSessions {
       clearTimeout(stallTimer);
       if (this.#onSearch.get(chatKey) === onSearch) this.#onSearch.delete(chatKey);
       if (this.#onStream.get(chatKey) === alive) this.#onStream.delete(chatKey);
+      this.#mustDraw.delete(chatKey);
       if (this.#turnTools.get(chatKey) === turnTools) this.#turnTools.delete(chatKey);
       // reset() (/new, /forget, /privacy strict) removed this agent mid-turn: don't write the history back.
       const current = this.#agents.get(chatKey) === agent && generation === this.#generation(chatKey);
@@ -374,6 +387,8 @@ export class ChatSessions {
       streamFn: (model, context, options) =>
         this.#grok.streamFn(model, context, {
           ...options,
+          // Once only: the request after the picture is an ordinary one.
+          ...(this.#mustDraw.delete(chatKey) ? { onPayload: mustDraw } : {}),
           onProviderStreamEvent: (event, eventModel) => {
             this.#onStream.get(chatKey)?.();
             rawText = rawTextAfter(rawText, event);
@@ -622,9 +637,28 @@ export function cleanHistory(messages: readonly AgentMessage[]): AgentMessage[] 
 }
 
 
-/** Sent when a reply said it posted a picture but none was made. */
-export const NO_IMAGE_SENT =
-  "(automatic note) Your reply says you sent a picture, but no picture was posted: pictures only appear when you call create_image. Either call create_image now (only for a drawing or illustration, never a fake photo of a real person), or say plainly that you can't post that picture, and give a search link instead if it helps.";
+/** The way out when a picture call is required (see mustDraw). */
+const noPictureTool: AgentTool = {
+  name: "no_picture",
+  label: "No picture",
+  description: "Use instead of create_image when no picture should be made: a photo of a real person was asked for, or nobody asked for a picture. Your text answer follows.",
+  parameters: Type.Object({}),
+  execute: async () => ({
+    content: [{ type: "text", text: "No picture will be posted. Now answer in text: for a real person's photo, say you can't post it and give a search link; otherwise just answer the message, without mentioning this." }],
+    details: undefined,
+  }),
+};
+
+/**
+ * Asked for a picture, Grok often writes "来了。" instead of calling create_image (3 real calls in 8 tries,
+ * Dec 2026), and no better when told so. Required to call one of these two, it did 8 times in 8.
+ * Responses API only (Grok, ChatGPT).
+ */
+export function mustDraw(payload: unknown): unknown {
+  const body = payload as { input?: unknown; tools?: { name?: string }[] };
+  if (!body?.input || !body.tools) return payload;
+  return { ...body, tools: body.tools.filter((tool) => tool.name === "create_image" || tool.name === "no_picture"), tool_choice: "required" };
+}
 
 /** Any search or read during a reply; facts stated without one came from the model's memory. */
 const LOOKED_UP = "lookup";
@@ -644,9 +678,12 @@ const PLAN = /月|年|套餐|訂閱|订阅|額度|额度|價|价|month|year|\/mo
 export const UNCHECKED_FACTS =
   "(automatic note) Your reply states current facts (prices, plans, what an official site says) or says you checked, but you didn't search or read anything in this reply: it came from memory, which is often outdated or wrong. Search now (the official site first; third-party pages are often old) and answer only from what you find; leave out what you can't confirm and say so. If you can't search, say you can't confirm it right now. If the numbers only come from the question or are plain arithmetic, give the same answer again.";
 
-/** Things the bot can only do through a tool; saying it did them without the tool is a false claim. */
-const CLAIMS: { action: string; tool?: string; says: (sentence: string) => boolean; note: string; refusal?: boolean }[] = [
-  { action: "image", tool: "create_image", says: (s) => claimsImageSent(s), note: NO_IMAGE_SENT },
+/**
+ * Things the bot can only do through a tool; saying it did them without the tool is a false claim. The note
+ * is sent back to the model; a picture has none, as that reply is dropped and a tool call required (mustDraw).
+ */
+const CLAIMS: { action: string; tool?: string; says: (sentence: string) => boolean; note?: string; refusal?: boolean }[] = [
+  { action: "image", tool: "create_image", says: (s) => claimsImageSent(s) },
   {
     action: "note",
     tool: "remember",
@@ -696,7 +733,11 @@ function announcesLookup(sentence: string): boolean {
 const DENIES = /不|沒|没|無法|无法|未|別|别|can'?t|cannot|won'?t|didn'?t|not\b|unable/i;
 
 /** The first action a reply claims to have done although its tool didn't run (one sentence at a time, denials skipped). */
-export function falseClaim(text: string, toolsUsed: ReadonlySet<string>): { action: string; note: string } | undefined {
+export function falseClaim(text: string, toolsUsed: ReadonlySet<string>, asked = ""): { action: string; note?: string } | undefined {
+  // Charts come from run_code, and a file can be what was asked for.
+  if (!["create_image", "run_code", "send_file"].some((tool) => toolsUsed.has(tool)) && skippedPicture(text, asked)) {
+    return { action: "image" };
+  }
   // Split after the punctuation, so a question keeps its "？" and isn't taken for a claim.
   const sentences = text.split(/(?<=[。！!？?\n；;])/).map((s) => s.trim()).filter(Boolean);
   const question = (s: string) => /[?？]$|(吗|嗎|呢|么|麼)[。.]?$/.test(s);
@@ -720,6 +761,35 @@ export function claimsImageSent(text: string): boolean {
   const zh = /(發|发|傳|传|貼|贴)(了|給你|给你|你)?((一|幾|几|兩|两|多)?(張|张|幅)|(圖|图|照片|圖片|图片|写真|寫真))|(照片|圖片|图片|圖|图|写真|寫真)(如下|來了|来了|在這|在这|在此|送上|奉上)/;
   const en = /\b(here('s| is| are)( a| the| some)? (photo|picture|image|pic)s?|i'?ve (sent|attached|posted) (a|the|some)? ?(photo|picture|image|pic)s?|sending (another|a|one more) (photo|picture|image|pic))\b/i;
   return zh.test(t) || en.test(t);
+}
+
+/**
+ * A request for a picture: "来个图片", "发张照片看看", "图片呢", "draw a cat". Not talk about a picture that is
+ * already there ("看看这张图是什么", "你发的图"), a how-to, nor 图书馆 or 图表 (run_code).
+ */
+const PICTURE = "([图圖](?![书書表里裡中上])片?|照片|相片|写真|寫真|壁纸|壁紙|头像|頭像|表情包)";
+const WANTS_PICTURE = new RegExp(
+  [
+    `(来|來|发|發|传|傳|给|給|想要|我要|想看|贴|貼|画|畫|整|搞|弄|做|生成|换|換|再)(?!的)[^。！？!?\\n这這那]{0,10}${PICTURE}`,
+    `(画|畫)(一|个|個|只|隻|张|張|幅|下)`,
+    `${PICTURE}(呢|在哪)`,
+    "\\b(send|show|give|draw|make|generate|create|want|need)\\b[^.!?\\n]{0,25}\\b(picture|photo|image|pic|wallpaper|drawing)\\b",
+    "\\bwhere('s| is) (the|my) (picture|photo|image|pic)\\b",
+  ].join("|"),
+  "i",
+);
+const HOW_TO = /怎么|怎麼|怎样|怎樣|如何|哪个|哪個|\bhow (do|can|to)\b/i;
+/** "发不了", "I can't", "今天的额度用完了": says there's no picture, so nothing false was said. */
+const NO_PICTURE = /不能|不了|不出|不会|不會|不到|不画|不畫|[没沒](法|办法|辦法|有|画|畫|发|發)|[无無]法|can'?t|cannot|couldn'?t|unable|won'?t|didn'?t/i;
+
+/**
+ * Grok often answers "来个图片" with "来了。", "图在这。" or a description, or writes the call as text
+ * (<grok type="create_image" …>). There are too many wordings to list, so any reply without a picture
+ * counts unless it says it can't, asks back, or links somewhere.
+ */
+function skippedPicture(text: string, asked: string): boolean {
+  if (/<grok\s+type=/i.test(text)) return true;
+  return WANTS_PICTURE.test(asked) && !HOW_TO.test(asked) && !NO_PICTURE.test(text) && !/https?:|[?？]\s*$/.test(text.trim());
 }
 
 /** Sent when a reply only promised to look something up. */
